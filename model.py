@@ -90,6 +90,57 @@ class ValueTip:
 OUTCOME_LABEL = {"h": "Domáci", "d": "Remíza", "a": "Hostia"}
 
 
+def trust_factor(odds: float) -> float:
+    """Dovera vo vlastny model klesa pri vyssich kurzoch (menej dat, vacsia neistota u outsiderov)."""
+    t = 1 - max(0, odds - 1.5) * 0.09
+    return min(1.0, max(0.3, t))
+
+
+def adjusted_prob(model_pct: float, market_pct: float, odds: float) -> float:
+    """'Stiahne' odhad vlastneho modelu blizsie k trhovej cene podla dovery pri danom kurze."""
+    trust = trust_factor(odds)
+    return market_pct + (model_pct - market_pct) * trust
+
+
+def analyze_match_with_model(home: str, away: str, own_model_probs: dict,
+                              bookmaker_odds_list: list[dict], bookmaker_names: list[str],
+                              bank: float) -> list[ValueTip]:
+    """
+    Rovnake ako analyze_match, ale namiesto cross-bookmaker konsenzu pouziva
+    nas vlastny Poissonov model (own_model_probs = {'h':.., 'd':.., 'a':..}),
+    ktory sa pred porovnanim s trhom "stiahne" k trhovej cene podla dovery.
+    """
+    if len(bookmaker_odds_list) < 3:
+        return []
+
+    market = consensus_probs(bookmaker_odds_list)
+    best = best_price(bookmaker_odds_list, bookmaker_names)
+
+    tips = []
+    for k in ["h", "d", "a"]:
+        odds = best[k]["odds"]
+        implied_single = (1 / odds) * 100
+        adj = adjusted_prob(own_model_probs[k], market[k], odds)
+        edge = adj - implied_single
+        threshold = min_edge_for_odds(odds)
+        if edge < threshold:
+            continue
+        stake = recommend_stake(edge, odds, adj, bank)
+        if stake <= 0:
+            continue
+        tips.append(ValueTip(
+            match=f"{home} vs {away}",
+            outcome=OUTCOME_LABEL[k],
+            bookmaker=best[k]["bookmaker"],
+            odds=odds,
+            consensus_prob=round(adj, 1),
+            edge=round(edge, 1),
+            threshold=round(threshold, 1),
+            stake=stake,
+        ))
+    return tips
+
+
 def analyze_match(home: str, away: str, bookmaker_odds_list: list[dict],
                    bookmaker_names: list[str], bank: float) -> list[ValueTip]:
     """Pre jeden zapas spocita konsenzus, najde najlepsie kurzy, a vrati tipy s pozitivnym edge."""

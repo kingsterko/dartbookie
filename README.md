@@ -1,9 +1,17 @@
-# EDGE XI — Premier League value betting dashboard (Fáza 1)
+# EDGE XI — Premier League value betting dashboard
 
-Appka porovnáva kurzy naprieč viacerými bookmakermi (The Odds API) a hľadá,
-kde niektorý bookmaker platí citeľne viac, než hovorí trhový konsenzus.
-Veľkosť stávky sa počíta cez ¼ Kelly criterion, zastropovanú na 10 % banku,
-s minimálnou stávkou €0.50.
+Appka teraz vie dve veci:
+- **Fáza 1** (vždy zapnutá): porovnáva kurzy naprieč viacerými bookmakermi
+  (The Odds API) a hľadá, kde niektorý platí citeľne viac, než hovorí
+  trhový konsenzus.
+- **Fáza 2** (voliteľná, zapneš checkboxom): vlastný **Poissonov xG model**
+  z priemerných golov tímov (API-Football), porovnaný s trhom. Ak sa pre
+  daný zápas nenájdu štatistiky tímu, appka automaticky spadne späť na
+  Fázu 1 pre ten konkrétny zápas.
+
+Veľkosť stávky sa vždy počíta cez ¼ Kelly criterion, zastropovanú na 10 %
+banku, s minimálnou stávkou €0.50. Prah edge rastie s kurzom (pri
+outsideroch appka vyžaduje výrazne väčší edge, kým tip navrhne).
 
 ## Nasadenie bez inštalácie — len cez prehliadač
 
@@ -13,7 +21,7 @@ s minimálnou stávkou €0.50.
 3. Daj mu meno napr. `edge-xi`, nastav ako **Public**, klikni **"Create repository"**.
 4. Na stránke repozitára klikni **"uploading an existing file"** (alebo "Add file" → "Upload files").
 5. Přetiahni tam všetky súbory z tohto priečinka (`app.py`, `model.py`,
-   `odds_client.py`, `requirements.txt`).
+   `odds_client.py`, `poisson_model.py`, `api_football_client.py`, `requirements.txt`).
 6. Klikni **"Commit changes"**.
 
 ### 2. Nasaď appku na Streamlit Community Cloud
@@ -23,22 +31,24 @@ s minimálnou stávkou €0.50.
 4. Klikni **"Deploy"**. O pár minút dostaneš verejnú URL adresu (napr.
    `edge-xi.streamlit.app`) — otvoríš ju v mobile aj na PC ako bežnú stránku.
 
-### 3. Pridaj API kľúč (bezpečne, bez písania do kódu)
+### 3. Pridaj API kľúče (bezpečne, bez písania do kódu)
 1. V Streamlit Cloud dashboarde klikni na appku → **"Settings" → "Secrets"**.
 2. Vlož:
    ```
    ODDS_API_KEY = "tvoj-kluc-z-theoddsapi.com"
+   FOOTBALL_API_KEY = "tvoj-kluc-z-rapidapi.com-api-football"
    ```
-3. Ulož. Appka ho automaticky použije (nemusíš ho už zadávať v appke ručne).
+3. Ulož. Appka ich automaticky použije.
 
-## Čo appka teraz vie
-- Stiahne najbližšie zápasy Premier League s kurzami od viacerých bookmakerov.
-- Nájde zápasy, kde konkrétny bookmaker platí viac než trhový konsenzus.
-- Vypočíta odporúčanú výšku stávky podľa banku, ktorý zadáš.
+### 4. Zapni vlastný model
+V appke v ľavom paneli zaškrtni **"Použiť vlastný xG/Poisson model"**.
+Ak API-Football kľúč nezadáš, appka pokračuje len s Fázou 1
+(cross-bookmaker porovnanie).
 
 ## Čo príde v ďalšej fáze
-- Vlastný predikčný model (xG/Poisson) z API-Football namiesto len
-  porovnávania bookmakerov medzi sebou.
 - Databáza na históriu tipov a vývoj banku (teraz sa po zatvorení appky
   bank vynuluje na predvolenú hodnotu).
+- Presnejší model — forma posledných zápasov namiesto celej sezóny,
+  zranenia, Dixon-Coles korekcia pre nízke skóre.
 - Live/in-play modul.
+
