@@ -34,6 +34,13 @@ with st.sidebar:
         help="Vyžaduje API-Football kľúč. Bez neho appka porovnáva len bookmakerov medzi sebou.",
     )
     season = st.number_input("Sezóna (API-Football)", min_value=2020, max_value=2030, value=2026)
+    if use_own_model:
+        model_match_limit = st.slider(
+            "Počet najbližších zápasov pre vlastný model", min_value=1, max_value=12, value=4,
+            help="Free plán API-Football má nízky limit requestov/minútu. Menej zápasov = rýchlejšie a spoľahlivejšie.",
+        )
+    else:
+        model_match_limit = 0
     bank = st.number_input("Aktuálny bank (€)", min_value=0.0, value=10.0, step=0.5)
     st.caption(
         "Bank sa zatiaľ neukladá medzi reštartami appky (Fáza 1). "
@@ -57,7 +64,7 @@ if not api_key:
     st.stop()
 
 
-@st.cache_data(ttl=6 * 3600, show_spinner=False)
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
 def cached_team_stats(_football_key: str, team_name: str, season: int):
     return get_team_stats_by_name(_football_key, team_name, season)
 
@@ -89,12 +96,12 @@ st.caption(f"Nájdených {len(matches)} zápasov · aktualizované {datetime.now
 all_tips = []
 model_warnings = []
 
-for m in matches:
+for i, m in enumerate(matches):
     if len(m["odds"]) < 3:
         continue
 
     tips = None
-    if use_own_model and football_key:
+    if use_own_model and football_key and i < model_match_limit:
         with st.spinner(f"Počítam xG model pre {m['home']} vs {m['away']}..."):
             try:
                 home_stats = cached_team_stats(football_key, m["home"], season)
