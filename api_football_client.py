@@ -1,8 +1,11 @@
 """
-Klient pre API-Football cez RapidAPI (https://rapidapi.com/api-sports/api/api-football).
+Klient pre priamy API-Football (API-SPORTS) dashboard - https://dashboard.api-football.com
 Ziska priemerne strelene/inkasovane goly tima doma a vonku za aktualnu sezonu.
 
-Free tier ma limit requestov/den - preto sa v app.py vysledky cachuju
+Toto je priamy zdroj (nie cez RapidAPI) - jednoduchsia autentifikacia,
+len jeden header s klucom. Registracia zdarma na dashboard.api-football.com.
+
+Free tier ma limit 100 requestov/den - preto sa v app.py vysledky cachuju
 (st.cache_data), aby sa rovnaky tim nepytal opakovane.
 """
 
@@ -10,11 +13,15 @@ import time
 
 import requests
 
-BASE_URL = "https://api-football186.p.rapidapi.com/v3"
+BASE_URL = "https://v3.football.api-sports.io"
 PREMIER_LEAGUE_ID = 39
 
-_MIN_INTERVAL = 1.2  # sekundy medzi requestami - free plán RapidAPI ma nizky limit/minutu
+_MIN_INTERVAL = 1.2  # sekundy medzi requestami, aby sme nenarazili na rate limit
 _last_request_time = 0.0
+
+
+def _headers(api_key: str) -> dict:
+    return {"x-apisports-key": api_key}
 
 
 def _throttled_get(url: str, headers: dict, params: dict, timeout: int = 15) -> requests.Response:
@@ -35,22 +42,13 @@ def _throttled_get(url: str, headers: dict, params: dict, timeout: int = 15) -> 
     return resp
 
 
-def _headers(api_key: str) -> dict:
-    return {
-        "X-RapidAPI-Key": api_key,
-        "X-RapidAPI-Host": "api-football186.p.rapidapi.com",
-    }
-
-
 class ApiFootballError(Exception):
     """Vyvolane pri neuspesnej odpovedi z API-Football, s citatelnym dovodom."""
     pass
 
 
 def _check_response(resp: requests.Response, context: str):
-    if resp.status_code == 200:
-        return
-    if resp.status_code in (401, 403):
+    if resp.status_code == 401 or resp.status_code == 403:
         raise ApiFootballError(
             f"{context}: status {resp.status_code}. Odpoveď servera: {resp.text[:250]}"
         )
@@ -58,7 +56,17 @@ def _check_response(resp: requests.Response, context: str):
         raise ApiFootballError(
             f"{context}: prekročený limit requestov (status 429). Odpoveď servera: {resp.text[:250]}"
         )
-    raise ApiFootballError(f"{context}: neočakávaná odpoveď (status {resp.status_code}): {resp.text[:250]}")
+    if resp.status_code != 200:
+        raise ApiFootballError(f"{context}: neočakávaná odpoveď (status {resp.status_code}): {resp.text[:250]}")
+
+    # API-Football vracia aj pri chybnom kluci/parametroch HTTP 200, ale s neprazdnym "errors" poľom
+    try:
+        body = resp.json()
+    except ValueError:
+        return
+    errors = body.get("errors")
+    if errors:
+        raise ApiFootballError(f"{context}: API vrátilo chybu: {errors}")
 
 
 def find_team_id(api_key: str, team_name: str) -> int | None:
