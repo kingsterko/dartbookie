@@ -9,7 +9,7 @@ from datetime import datetime
 
 from odds_client import fetch_epl_odds
 from model import analyze_match, analyze_match_with_model
-from api_football_client import get_team_stats_by_name
+from api_football_client import get_team_stats_by_name, ApiFootballError
 from poisson_model import predict_match
 
 st.set_page_config(page_title="EDGE XI", page_icon="⚽", layout="centered")
@@ -96,14 +96,18 @@ for m in matches:
     tips = None
     if use_own_model and football_key:
         with st.spinner(f"Počítam xG model pre {m['home']} vs {m['away']}..."):
-            home_stats = cached_team_stats(football_key, m["home"], season)
-            away_stats = cached_team_stats(football_key, m["away"], season)
+            try:
+                home_stats = cached_team_stats(football_key, m["home"], season)
+                away_stats = cached_team_stats(football_key, m["away"], season)
+            except ApiFootballError as e:
+                home_stats = away_stats = None
+                model_warnings.append(f"{m['home']} vs {m['away']}: {e}")
         if home_stats and away_stats:
             own_probs = predict_match(home_stats, away_stats)
             tips = analyze_match_with_model(
                 m["home"], m["away"], own_probs, m["odds"], m["bookmakers"], bank
             )
-        else:
+        elif not model_warnings or m["home"] not in model_warnings[-1]:
             model_warnings.append(f"{m['home']} vs {m['away']}: štatistiky tímu sa nenašli, použil sa fallback.")
 
     if tips is None:
@@ -136,8 +140,11 @@ st.subheader("📋 Všetky zápasy a kurzy")
 for m in matches:
     with st.expander(f"{m['home']} vs {m['away']} — {m['commence_time'][:16].replace('T', ' ')}"):
         if use_own_model and football_key:
-            home_stats = cached_team_stats(football_key, m["home"], season)
-            away_stats = cached_team_stats(football_key, m["away"], season)
+            try:
+                home_stats = cached_team_stats(football_key, m["home"], season)
+                away_stats = cached_team_stats(football_key, m["away"], season)
+            except ApiFootballError:
+                home_stats = away_stats = None
             if home_stats and away_stats:
                 probs = predict_match(home_stats, away_stats)
                 st.caption(

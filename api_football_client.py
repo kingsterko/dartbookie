@@ -19,6 +19,28 @@ def _headers(api_key: str) -> dict:
     }
 
 
+class ApiFootballError(Exception):
+    """Vyvolane pri neuspesnej odpovedi z API-Football, s citatelnym dovodom."""
+    pass
+
+
+def _check_response(resp: requests.Response, context: str):
+    if resp.status_code == 200:
+        return
+    if resp.status_code == 401 or resp.status_code == 403:
+        raise ApiFootballError(
+            f"{context}: neplatný kľúč alebo nie si prihlásený k správnemu plánu "
+            f"(status {resp.status_code}). Skontroluj na rapidapi.com, že si klikol "
+            f"'Subscribe' na free plán pre API-Football."
+        )
+    if resp.status_code == 429:
+        raise ApiFootballError(
+            f"{context}: prekročený denný limit requestov (status 429). "
+            f"Skús to znova zajtra alebo znížiť počet zápasov."
+        )
+    raise ApiFootballError(f"{context}: neočakávaná odpoveď (status {resp.status_code}): {resp.text[:200]}")
+
+
 def find_team_id(api_key: str, team_name: str) -> int | None:
     """Vyhlada team_id podla nazvu tima (potrebne pre dalsie volania)."""
     resp = requests.get(
@@ -27,7 +49,7 @@ def find_team_id(api_key: str, team_name: str) -> int | None:
         params={"search": team_name},
         timeout=15,
     )
-    resp.raise_for_status()
+    _check_response(resp, f"Hľadanie tímu '{team_name}'")
     data = resp.json().get("response", [])
     if not data:
         return None
@@ -45,7 +67,7 @@ def get_team_stats(api_key: str, team_id: int, season: int) -> dict | None:
         params={"team": team_id, "league": PREMIER_LEAGUE_ID, "season": season},
         timeout=15,
     )
-    resp.raise_for_status()
+    _check_response(resp, f"Štatistiky tímu (id={team_id})")
     data = resp.json().get("response")
     if not data:
         return None
