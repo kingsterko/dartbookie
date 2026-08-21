@@ -5,9 +5,12 @@ Appka teraz vie dve veci:
   (The Odds API) a hľadá, kde niektorý platí citeľne viac, než hovorí
   trhový konsenzus.
 - **Fáza 2** (voliteľná, zapneš checkboxom): vlastný **Poissonov xG model**
-  z priemerných golov tímov (API-Football), porovnaný s trhom. Ak sa pre
-  daný zápas nenájdu štatistiky tímu, appka automaticky spadne späť na
-  Fázu 1 pre ten konkrétny zápas.
+  z priemerných golov tímov (**football-data.org** — trvalo zadarmo, na
+  rozdiel od API-Football free tier, ktorý dáva len staré sezóny),
+  porovnaný s trhom. Jedno volanie stiahne štatistiky všetkých 20 tímov
+  naraz (tabuľka rozdelená na domáce/vonkajšie zápasy). Ak sa pre daný
+  zápas nenájdu štatistiky (napr. tím novo postúpil a ešte nemá odohraný
+  žiadny zápas), appka automaticky spadne späť na Fázu 1 pre ten zápas.
 
 Veľkosť stávky sa vždy počíta cez ¼ Kelly criterion, zastropovanú na 10 %
 banku, s minimálnou stávkou €0.50. Prah edge rastie s kurzom (pri
@@ -21,7 +24,9 @@ outsideroch appka vyžaduje výrazne väčší edge, kým tip navrhne).
 3. Daj mu meno napr. `edge-xi`, nastav ako **Public**, klikni **"Create repository"**.
 4. Na stránke repozitára klikni **"uploading an existing file"** (alebo "Add file" → "Upload files").
 5. Přetiahni tam všetky súbory z tohto priečinka (`app.py`, `model.py`,
-   `odds_client.py`, `poisson_model.py`, `api_football_client.py`, `requirements.txt`).
+   `odds_client.py`, `poisson_model.py`, `football_data_client.py`, `requirements.txt`).
+   Ak tam ešte máš starý súbor `api_football_client.py`, zmaž ho (klikni naň
+   v repozitári → ikona koša) — appka ho už nepoužíva.
 6. Klikni **"Commit changes"**.
 
 ### 2. Nasaď appku na Streamlit Community Cloud
@@ -36,7 +41,7 @@ outsideroch appka vyžaduje výrazne väčší edge, kým tip navrhne).
 2. Vlož:
    ```
    ODDS_API_KEY = "tvoj-kluc-z-theoddsapi.com"
-   FOOTBALL_API_KEY = "tvoj-kluc-z-rapidapi.com-api-football"
+   FOOTBALL_DATA_API_KEY = "tvoj-kluc-z-football-data.org"
    ```
 3. Ulož. Appka ich automaticky použije.
 

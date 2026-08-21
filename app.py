@@ -1,5 +1,5 @@
 """
-EDGE XI - Premier League value betting dashboard (Faza 1)
+EDGE XI - Premier League value betting dashboard
 Spustenie lokalne: streamlit run app.py
 Nasadenie: Streamlit Community Cloud (viz README.md)
 """
@@ -9,14 +9,14 @@ from datetime import datetime
 
 from odds_client import fetch_epl_odds
 from model import analyze_match, analyze_match_with_model
-from api_football_client import get_team_stats_by_name, ApiFootballError
+from football_data_client import fetch_all_team_stats, get_team_stats, FootballDataError
 from poisson_model import predict_match
 
 st.set_page_config(page_title="EDGE XI", page_icon="⚽", layout="centered")
 
 # ---------- Ziskaj API kluce (zo secrets alebo rucne zadane) ----------
 default_odds_key = st.secrets.get("ODDS_API_KEY", "") if hasattr(st, "secrets") else ""
-default_football_key = st.secrets.get("FOOTBALL_API_KEY", "") if hasattr(st, "secrets") else ""
+default_football_key = st.secrets.get("FOOTBALL_DATA_API_KEY", "") if hasattr(st, "secrets") else ""
 
 st.markdown(
     "<h1 style='margin-bottom:0'>EDGE<span style='color:#3DFF7A'>XI</span></h1>"
@@ -27,29 +27,21 @@ st.markdown(
 with st.sidebar:
     st.header("Nastavenia")
     api_key = st.text_input("The Odds API kľúč", value=default_odds_key, type="password")
-    football_key = st.text_input("API-Football kľúč (voliteľné)", value=default_football_key, type="password")
+    football_key = st.text_input("football-data.org kľúč (voliteľné)", value=default_football_key, type="password")
     use_own_model = st.checkbox(
         "Použiť vlastný xG/Poisson model",
         value=bool(football_key),
-        help="Vyžaduje API-Football kľúč. Bez neho appka porovnáva len bookmakerov medzi sebou.",
+        help="Vyžaduje football-data.org kľúč. Bez neho appka porovnáva len bookmakerov medzi sebou.",
     )
-    season = st.number_input("Sezóna (API-Football)", min_value=2020, max_value=2030, value=2026)
-    if use_own_model:
-        model_match_limit = st.slider(
-            "Počet najbližších zápasov pre vlastný model", min_value=1, max_value=12, value=4,
-            help="Free plán API-Football má nízky limit requestov/minútu. Menej zápasov = rýchlejšie a spoľahlivejšie.",
-        )
-    else:
-        model_match_limit = 0
     bank = st.number_input("Aktuálny bank (€)", min_value=0.0, value=10.0, step=0.5)
     st.caption(
-        "Bank sa zatiaľ neukladá medzi reštartami appky (Fáza 1). "
+        "Bank sa zatiaľ neukladá medzi reštartami appky. "
         "Databázu na históriu tipov pridáme v ďalšom kroku."
     )
     st.divider()
     if use_own_model:
         st.caption(
-            "Fáza 2: vlastný Poissonov model z priemerných golov tímov (API-Football), "
+            "Fáza 2: vlastný Poissonov model z priemerných golov tímov (football-data.org), "
             "porovnaný s trhom. Pri vyšších kurzoch sa odhad modelu automaticky "
             "'stiahne' bližšie k trhovej cene (menšia dôvera)."
         )
@@ -64,9 +56,9 @@ if not api_key:
     st.stop()
 
 
-@st.cache_data(ttl=24 * 3600, show_spinner=False)
-def cached_team_stats(_football_key: str, team_name: str, season: int):
-    return get_team_stats_by_name(_football_key, team_name, season)
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def cached_all_team_stats(_football_key: str):
+    return fetch_all_team_stats(_football_key)
 
 
 if st.button("🔄 Načítať najbližšie zápasy a kurzy", type="primary"):
@@ -93,29 +85,37 @@ if not matches:
 
 st.caption(f"Nájdených {len(matches)} zápasov · aktualizované {datetime.now().strftime('%H:%M')}")
 
+# ---------- Jedno volanie ziska statistiky VSETKYCH timov naraz ----------
+all_team_stats = {}
+model_error = None
+if use_own_model and football_key:
+    with st.spinner("Sťahujem tabuľku PL (domáce/vonkajšie štatistiky)..."):
+        try:
+            all_team_stats = cached_all_team_stats(football_key)
+        except FootballDataError as e:
+            model_error = str(e)
+
+if model_error:
+    st.warning(f"Vlastný model sa nepodarilo načítať, appka použije len porovnanie bookmakerov: {model_error}")
+
 all_tips = []
 model_warnings = []
 
-for i, m in enumerate(matches):
+for m in matches:
     if len(m["odds"]) < 3:
         continue
 
     tips = None
-    if use_own_model and football_key and i < model_match_limit:
-        with st.spinner(f"Počítam xG model pre {m['home']} vs {m['away']}..."):
-            try:
-                home_stats = cached_team_stats(football_key, m["home"], season)
-                away_stats = cached_team_stats(football_key, m["away"], season)
-            except ApiFootballError as e:
-                home_stats = away_stats = None
-                model_warnings.append(f"{m['home']} vs {m['away']}: {e}")
+    if use_own_model and football_key and all_team_stats:
+        home_stats = get_team_stats(all_team_stats, m["home"])
+        away_stats = get_team_stats(all_team_stats, m["away"])
         if home_stats and away_stats:
             own_probs = predict_match(home_stats, away_stats)
             tips = analyze_match_with_model(
                 m["home"], m["away"], own_probs, m["odds"], m["bookmakers"], bank
             )
-        elif not model_warnings or m["home"] not in model_warnings[-1]:
-            model_warnings.append(f"{m['home']} vs {m['away']}: štatistiky tímu sa nenašli, použil sa fallback.")
+        else:
+            model_warnings.append(f"{m['home']} vs {m['away']}: tím sa nenašiel v tabuľke (napr. nová sezóna má málo odohraných zápasov), použil sa fallback.")
 
     if tips is None:
         tips = analyze_match(m["home"], m["away"], m["odds"], m["bookmakers"], bank)
@@ -146,12 +146,9 @@ st.divider()
 st.subheader("📋 Všetky zápasy a kurzy")
 for m in matches:
     with st.expander(f"{m['home']} vs {m['away']} — {m['commence_time'][:16].replace('T', ' ')}"):
-        if use_own_model and football_key:
-            try:
-                home_stats = cached_team_stats(football_key, m["home"], season)
-                away_stats = cached_team_stats(football_key, m["away"], season)
-            except ApiFootballError:
-                home_stats = away_stats = None
+        if use_own_model and all_team_stats:
+            home_stats = get_team_stats(all_team_stats, m["home"])
+            away_stats = get_team_stats(all_team_stats, m["away"])
             if home_stats and away_stats:
                 probs = predict_match(home_stats, away_stats)
                 st.caption(
