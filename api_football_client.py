@@ -50,18 +50,15 @@ class ApiFootballError(Exception):
 def _check_response(resp: requests.Response, context: str):
     if resp.status_code == 200:
         return
-    if resp.status_code == 401 or resp.status_code == 403:
+    if resp.status_code in (401, 403):
         raise ApiFootballError(
-            f"{context}: neplatný kľúč alebo nie si prihlásený k správnemu plánu "
-            f"(status {resp.status_code}). Skontroluj na rapidapi.com, že si klikol "
-            f"'Subscribe' na free plán pre API-Football."
+            f"{context}: status {resp.status_code}. Odpoveď servera: {resp.text[:250]}"
         )
     if resp.status_code == 429:
         raise ApiFootballError(
-            f"{context}: prekročený denný limit requestov (status 429). "
-            f"Skús to znova zajtra alebo znížiť počet zápasov."
+            f"{context}: prekročený limit requestov (status 429). Odpoveď servera: {resp.text[:250]}"
         )
-    raise ApiFootballError(f"{context}: neočakávaná odpoveď (status {resp.status_code}): {resp.text[:200]}")
+    raise ApiFootballError(f"{context}: neočakávaná odpoveď (status {resp.status_code}): {resp.text[:250]}")
 
 
 def find_team_id(api_key: str, team_name: str) -> int | None:
