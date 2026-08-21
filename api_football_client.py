@@ -10,7 +10,7 @@ import time
 
 import requests
 
-BASE_URL = "https://api-football-v1.p.rapidapi.com/v3"
+BASE_URL = "https://api-football186.p.rapidapi.com/v3"
 PREMIER_LEAGUE_ID = 39
 
 _MIN_INTERVAL = 1.2  # sekundy medzi requestami - free plán RapidAPI ma nizky limit/minutu
@@ -38,7 +38,7 @@ def _throttled_get(url: str, headers: dict, params: dict, timeout: int = 15) -> 
 def _headers(api_key: str) -> dict:
     return {
         "X-RapidAPI-Key": api_key,
-        "X-RapidAPI-Host": "api-football-v1.p.rapidapi.com",
+        "X-RapidAPI-Host": "api-football186.p.rapidapi.com",
     }
 
 
