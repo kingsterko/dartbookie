@@ -43,7 +43,9 @@ with st.sidebar:
         st.caption(
             "Fáza 2: vlastný Poissonov model z priemerných golov tímov (football-data.org), "
             "porovnaný s trhom. Pri vyšších kurzoch sa odhad modelu automaticky "
-            "'stiahne' bližšie k trhovej cene (menšia dôvera)."
+            "'stiahne' bližšie k trhovej cene (menšia dôvera). Model sa použije len pre "
+            "tímy s aspoň 3 odohranými zápasmi doma aj vonku túto sezónu — na začiatku "
+            "sezóny to znamená, že appka väčšinou beží na Fáze 1, kým sa nabehajú dáta."
         )
     else:
         st.caption(
@@ -115,7 +117,10 @@ for m in matches:
                 m["home"], m["away"], own_probs, m["odds"], m["bookmakers"], bank
             )
         else:
-            model_warnings.append(f"{m['home']} vs {m['away']}: tím sa nenašiel v tabuľke (napr. nová sezóna má málo odohraných zápasov), použil sa fallback.")
+            model_warnings.append(
+                f"{m['home']} vs {m['away']}: tím nemá zatiaľ aspoň 3 odohrané zápasy tejto "
+                f"sezóny doma aj vonku (na začiatku sezóny bežné), použil sa fallback."
+            )
 
     if tips is None:
         tips = analyze_match(m["home"], m["away"], m["odds"], m["bookmakers"], bank)
