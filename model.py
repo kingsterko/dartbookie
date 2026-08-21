@@ -75,6 +75,85 @@ def recommend_stake(edge_pct: float, odds: float, model_prob_pct: float, bank: f
     return round(min(stake, bank * cap_pct, bank), 2)
 
 
+def per_outcome_analysis(own_model_probs: dict | None, bookmaker_odds_list: list[dict],
+                          bookmaker_names: list[str]) -> tuple[dict, dict]:
+    """
+    Pre kazdy vysledok (h/d/a) spocita najlepsi dostupny kurz, trhovy konsenzus,
+    a (ak mame vlastny model) jeho odhad "stiahnuty" k trhu podla dovery.
+    Bez vlastneho modelu (own_model_probs=None) sa pouzije priamo trhovy konsenzus -
+    stale zmysluplne cislo ("čo si trh naozaj mysli"), len bez vlastnej pridanej hodnoty.
+    Vrati (per_outcome, market_consensus).
+    """
+    market = consensus_probs(bookmaker_odds_list)
+    best = best_price(bookmaker_odds_list, bookmaker_names)
+
+    per_outcome = {}
+    for k in ["h", "d", "a"]:
+        odds = best[k]["odds"]
+        implied_single = (1 / odds) * 100
+        if own_model_probs:
+            model_prob = adjusted_prob(own_model_probs[k], market[k], odds)
+        else:
+            model_prob = market[k]
+        per_outcome[k] = {
+            "odds": odds,
+            "bookmaker": best[k]["bookmaker"],
+            "market_prob": round(market[k], 1),
+            "model_prob": round(model_prob, 1),
+            "edge": round(model_prob - implied_single, 1),
+            "threshold": round(min_edge_for_odds(odds), 1),
+        }
+    return per_outcome, market
+
+
+def confidence_pick(per_outcome: dict, min_confidence: float = 55.0) -> dict | None:
+    """
+    Vyberie samostatny vysledok (1/X/2) s najvyssou pravdepodobnostou podla modelu -
+    "ista" stavka na favorita, aj ked edge je maly alebo mierne zaporny.
+    Cielom nie je hladat value, ale hladat vysoku sancu na trafenie.
+    """
+    best_k = max(per_outcome, key=lambda k: per_outcome[k]["model_prob"])
+    info = per_outcome[best_k]
+    if info["model_prob"] < min_confidence:
+        return None
+    return {"key": best_k, "outcome": OUTCOME_LABEL[best_k], **info}
+
+
+DOUBLE_CHANCE_LABEL = {"1X": "Domáci alebo remíza", "12": "Domáci alebo hostia", "X2": "Remíza alebo hostia"}
+_DOUBLE_CHANCE_COMBOS = {"1X": ("h", "d"), "12": ("h", "a"), "X2": ("d", "a")}
+
+
+def double_chance_pick(per_outcome: dict, market: dict) -> dict | None:
+    """
+    Skombinuje dva vysledky s najvyssou spolocnou pravdepodobnostou (1X / 12 / X2) -
+    este vyssia sanca na trafenie nez samotny favorit, za cenu nizsieho kurzu.
+    Kurz dvojsance The Odds API priamo neposkytuje, preto ho odhadneme z trhoveho
+    konsenzu (1 / sucet pravdepodobnosti oboch vysledkov) - je to priblizna, "fer"
+    hodnota, skutocny kurz u bookmakera sa moze mierne lisit (zvycajne mierne nizsi).
+    """
+    best_label, best_prob = None, -1.0
+    for label, (k1, k2) in _DOUBLE_CHANCE_COMBOS.items():
+        prob = per_outcome[k1]["model_prob"] + per_outcome[k2]["model_prob"]
+        if prob > best_prob:
+            best_prob, best_label = prob, label
+
+    if best_label is None:
+        return None
+
+    k1, k2 = _DOUBLE_CHANCE_COMBOS[best_label]
+    market_prob_sum = market[k1] + market[k2]
+    if market_prob_sum <= 0:
+        return None
+
+    estimated_odds = 100 / market_prob_sum
+    return {
+        "label": best_label,
+        "description": DOUBLE_CHANCE_LABEL[best_label],
+        "model_prob": round(min(best_prob, 99.0), 1),
+        "estimated_odds": round(estimated_odds, 2),
+    }
+
+
 @dataclass
 class ValueTip:
     match: str
