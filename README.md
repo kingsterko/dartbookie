@@ -50,6 +50,19 @@ V appke v ľavom paneli zaškrtni **"Použiť vlastný xG/Poisson model"**.
 Ak API-Football kľúč nezadáš, appka pokračuje len s Fázou 1
 (cross-bookmaker porovnanie).
 
+## História tipov a bank
+
+Appka teraz ukladá tvoj bank a históriu tipov do databázy (`db.py`, SQLite
+súbor `edge_xi.db`). Pri každom tipe (value aj istota) je tlačidlo
+"📝 Zaznamenať", ktoré ho uloží ako otvorený. V sekcii "📊 História & Bank"
+dole v appke ho potom označíš ako výhru/prehru — appka automaticky
+prepočíta bank a zapíše ho do grafu vývoja.
+
+**Dôležité obmedzenie:** databáza je len súbor v appke, nie externá služba.
+Počas bežnej prevádzky vydrží, ale pri opätovnom nasadení appky (zmena kódu)
+sa môže vynulovať. Pre naozaj trvalé uloženie by bolo treba externú
+databázu (napr. Supabase) — dá sa doplniť neskôr, ak sa to ukáže potrebné.
+
 ## Čo príde v ďalšej fáze
 - Databáza na históriu tipov a vývoj banku (teraz sa po zatvorení appky
   bank vynuluje na predvolenú hodnotu).

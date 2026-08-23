@@ -12,9 +12,13 @@ from model import (
     analyze_match, analyze_match_with_model,
     per_outcome_analysis, confidence_pick, double_chance_pick,
     analyze_market_generic, per_outcome_analysis_generic, TOTALS_LABEL,
+    OUTCOME_LABEL as OUTCOME_LABEL_DISPLAY,
 )
 from football_data_client import fetch_all_team_stats, get_team_stats, FootballDataError
 from poisson_model import predict_match
+import db
+
+db.init_db()
 
 st.set_page_config(page_title="EDGE XI", page_icon="⚽", layout="centered")
 
@@ -41,10 +45,17 @@ with st.sidebar:
         "Min. istota pre 'favorit' tip (%)", min_value=50, max_value=85, value=55,
         help="Pod touto hranicou appka favorita vôbec neponúkne ako 'istý' tip.",
     )
-    bank = st.number_input("Aktuálny bank (€)", min_value=0.0, value=10.0, step=0.5)
+    bank = db.get_current_bank()
+    st.metric("Aktuálny bank", f"€{bank:.2f}")
+    with st.expander("✏️ Ručne upraviť bank"):
+        new_bank = st.number_input("Nová hodnota (€)", min_value=0.0, value=bank, step=0.5, key="manual_bank_input")
+        if st.button("Uložiť novú hodnotu banku"):
+            db.set_bank(new_bank, note="manuálna úprava")
+            st.rerun()
     st.caption(
-        "Bank sa zatiaľ neukladá medzi reštartami appky. "
-        "Databázu na históriu tipov pridáme v ďalšom kroku."
+        "Bank a história tipov sa ukladajú do databázy appky. Pozor: pri opätovnom "
+        "nasadení appky (zmena kódu) sa môžu vynulovať — pre trvalé uloženie natrvalo "
+        "by bolo treba externú databázu."
     )
     st.divider()
     if use_own_model:
@@ -113,6 +124,7 @@ totals_tips = []
 confidence_entries = []
 totals_confidence_entries = []
 model_warnings = []
+diagnostics = []  # kazdy vysledok/trh, aj ked neprešiel prahom - na overenie, ci je "ziadny value tip" spravne
 
 for m in matches:
     own_probs = None
@@ -143,6 +155,15 @@ for m in matches:
         if conf or dc:
             confidence_entries.append({"match": match_label, "confidence": conf, "double_chance": dc})
 
+        for k, info in per_outcome.items():
+            diagnostics.append({
+                "match": match_label, "trh": "1X2", "výsledok": OUTCOME_LABEL_DISPLAY.get(k, k),
+                "kurz": info["odds"], "bookmaker": info["bookmaker"],
+                "trh %": info["market_prob"], "model %": info["model_prob"],
+                "edge": info["edge"], "prah": info["threshold"],
+                "prešiel": "✅" if info["edge"] >= info["threshold"] else "—",
+            })
+
     # --- Nad/Pod 2.5 golu: "Value" tipy + "ista" stavka ---
     if len(m.get("totals_odds", [])) >= 3:
         own_totals = {"over": own_probs["over"], "under": own_probs["under"]} if own_probs else None
@@ -156,6 +177,15 @@ for m in matches:
         t_conf = confidence_pick(t_per_outcome, min_confidence=min_confidence, labels=TOTALS_LABEL)
         if t_conf:
             totals_confidence_entries.append({"match": match_label, "confidence": t_conf})
+
+        for k, info in t_per_outcome.items():
+            diagnostics.append({
+                "match": match_label, "trh": "Nad/Pod", "výsledok": TOTALS_LABEL[k],
+                "kurz": info["odds"], "bookmaker": info["bookmaker"],
+                "trh %": info["market_prob"], "model %": info["model_prob"],
+                "edge": info["edge"], "prah": info["threshold"],
+                "prešiel": "✅" if info["edge"] >= info["threshold"] else "—",
+            })
 
 if model_warnings:
     with st.expander(f"⚠️ {len(model_warnings)} zápas(y) bez vlastného modelu (fallback na cross-bookmaker)"):
@@ -179,6 +209,25 @@ else:
             with col2:
                 st.metric("Edge", f"+{t.edge:.1f}%", delta=f"prah {t.threshold:.1f}%")
             st.write(f"Odporúčaná stávka: **€{t.stake:.2f}** ({t.stake / bank * 100:.1f}% banku)")
+            tip_key = f"value_{t.match}_{t.outcome}"
+            if db.is_duplicate_open_tip(t.match, "value", t.outcome):
+                st.caption("✅ Už zaznamenané (čaká na vysporiadanie v sekcii História).")
+            else:
+                if st.button("📝 Zaznamenať túto stávku", key=tip_key):
+                    db.log_tip(t.match, "value", t.outcome, t.bookmaker, t.odds, t.edge, t.stake)
+                    st.rerun()
+
+with st.expander("🔍 Diagnostika — skutočné čísla za každým výsledkom (aj pod prahom)"):
+    st.caption(
+        "Toto ukazuje, ako blízko bol každý výsledok k tomu, aby appka navrhla value tip. "
+        "Ak sú stĺpce 'edge' a 'prah' blízko seba, znamená to, že bookmakeri sú si medzi sebou "
+        "veľmi blízki (bežné pri veľkých ligách ako PL) — 'žiadny value tip' je vtedy správny výsledok, nie chyba."
+    )
+    if diagnostics:
+        sorted_diag = sorted(diagnostics, key=lambda d: d["edge"] - d["prah"], reverse=True)
+        st.dataframe(sorted_diag, use_container_width=True, hide_index=True)
+    else:
+        st.write("Žiadne dáta na zobrazenie.")
 
 st.divider()
 
@@ -198,6 +247,13 @@ else:
                 if c:
                     st.write(f"**{c['outcome']}** @ {c['odds']:.2f} ({c['bookmaker']})")
                     st.caption(f"Šanca podľa modelu: {c['model_prob']:.0f}% · edge {c['edge']:+.1f}%")
+                    if db.is_duplicate_open_tip(entry["match"], "istota", c["outcome"]):
+                        st.caption("✅ Už zaznamenané.")
+                    else:
+                        if st.button("📝 Zaznamenať", key=f"conf_{entry['match']}_{c['outcome']}"):
+                            stake = max(round(bank * 0.02, 2), 0.5)  # ista stavka: mala, fixna % banku
+                            db.log_tip(entry["match"], "istota", c["outcome"], c["bookmaker"], c["odds"], c["edge"], stake)
+                            st.rerun()
                 else:
                     st.write("Žiadny výsledok nedosahuje minimálnu istotu.")
             with col2:
@@ -219,6 +275,13 @@ else:
             with st.container(border=True):
                 st.write(f"**{entry['match']}**: {c['outcome']} @ {c['odds']:.2f} ({c['bookmaker']})")
                 st.caption(f"Šanca podľa modelu: {c['model_prob']:.0f}% · edge {c['edge']:+.1f}%")
+                if db.is_duplicate_open_tip(entry["match"], "istota", c["outcome"]):
+                    st.caption("✅ Už zaznamenané.")
+                else:
+                    if st.button("📝 Zaznamenať", key=f"totals_conf_{entry['match']}_{c['outcome']}"):
+                        stake = max(round(bank * 0.02, 2), 0.5)
+                        db.log_tip(entry["match"], "istota", c["outcome"], c["bookmaker"], c["odds"], c["edge"], stake)
+                        st.rerun()
 
 st.divider()
 st.subheader("📋 Všetky zápasy a kurzy")
@@ -244,3 +307,42 @@ for m in matches:
                 st.write(f"**{bm_name}**: Nad = {odds['over']:.2f} · Pod = {odds['under']:.2f}")
         if not m["odds"] and not m.get("totals_odds"):
             st.write("Žiadne kurzy k dispozícii.")
+
+st.divider()
+st.subheader("📊 História & Bank")
+
+bank_history = db.get_bankroll_history()
+if bank_history:
+    chart_data = {row["timestamp"][:16].replace("T", " "): row["bank"] for row in bank_history}
+    st.line_chart(chart_data)
+
+st.caption(f"Aktuálny bank: **€{db.get_current_bank():.2f}**")
+
+open_tips = db.list_open_tips()
+if open_tips:
+    st.markdown("**Otvorené tipy — vysporiadaj, keď je výsledok známy:**")
+    for tip in open_tips:
+        with st.container(border=True):
+            st.write(f"**{tip['match']}** — {tip['outcome']} ({tip['market']}) @ {tip['odds']:.2f} · €{tip['stake']:.2f}")
+            col1, col2 = st.columns(2)
+            with col1:
+                if st.button("✅ Vyhral", key=f"win_{tip['id']}"):
+                    db.settle_tip(tip["id"], won=True)
+                    st.rerun()
+            with col2:
+                if st.button("❌ Prehral", key=f"lose_{tip['id']}"):
+                    db.settle_tip(tip["id"], won=False)
+                    st.rerun()
+else:
+    st.caption("Žiadne otvorené tipy. Zaznamenaj si tip v sekciách vyššie, nech sa tu objaví.")
+
+settled = [t for t in db.list_all_tips() if t["status"] == "settled"]
+if settled:
+    with st.expander(f"📋 História vysporiadaných tipov ({len(settled)})"):
+        st.dataframe(
+            [{"zápas": t["match"], "výsledok": t["outcome"], "kurz": t["odds"], "stávka": t["stake"],
+              "výsledok tipu": "✅ výhra" if t["result"] == "won" else "❌ prehra",
+              "zisk/strata": t["profit"], "dátum": t["settled_at"][:16].replace("T", " ") if t["settled_at"] else ""}
+             for t in settled],
+            use_container_width=True, hide_index=True,
+        )
