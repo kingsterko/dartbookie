@@ -22,23 +22,24 @@ def implied_probs(odds: dict) -> dict:
     return {k: (v / total) * 100 for k, v in raw.items()}
 
 
-def consensus_probs(bookmaker_odds_list: list[dict]) -> dict:
-    """Spriemeruje vig-odstranene pravdepodobnosti naprieč vsetkymi bookmakermi."""
+def consensus_probs(bookmaker_odds_list: list[dict], keys: tuple = ("h", "d", "a")) -> dict:
+    """Spriemeruje vig-odstranene pravdepodobnosti naprieč vsetkymi bookmakermi (pre lubovolny trh)."""
     if not bookmaker_odds_list:
         return {}
-    sums = {"h": 0.0, "d": 0.0, "a": 0.0}
+    sums = {k: 0.0 for k in keys}
     for odds in bookmaker_odds_list:
         probs = implied_probs(odds)
-        for k in sums:
+        for k in keys:
             sums[k] += probs[k]
     n = len(bookmaker_odds_list)
     return {k: v / n for k, v in sums.items()}
 
 
-def best_price(bookmaker_odds_list: list[dict], bookmaker_names: list[str]) -> dict:
-    """Pre kazdy vysledok (h/d/a) najde bookmakera s najvyssim kurzom (= najnizsia implikovana pravdepodobnost)."""
+def best_price(bookmaker_odds_list: list[dict], bookmaker_names: list[str],
+                keys: tuple = ("h", "d", "a")) -> dict:
+    """Pre kazdy vysledok najde bookmakera s najvyssim kurzom (= najnizsia implikovana pravdepodobnost)."""
     best = {}
-    for k in ["h", "d", "a"]:
+    for k in keys:
         idx_max = max(range(len(bookmaker_odds_list)), key=lambda i: bookmaker_odds_list[i][k])
         best[k] = {
             "odds": bookmaker_odds_list[idx_max][k],
@@ -106,17 +107,19 @@ def per_outcome_analysis(own_model_probs: dict | None, bookmaker_odds_list: list
     return per_outcome, market
 
 
-def confidence_pick(per_outcome: dict, min_confidence: float = 55.0) -> dict | None:
+def confidence_pick(per_outcome: dict, min_confidence: float = 55.0, labels: dict | None = None) -> dict | None:
     """
-    Vyberie samostatny vysledok (1/X/2) s najvyssou pravdepodobnostou podla modelu -
+    Vyberie samostatny vysledok s najvyssou pravdepodobnostou podla modelu -
     "ista" stavka na favorita, aj ked edge je maly alebo mierne zaporny.
     Cielom nie je hladat value, ale hladat vysoku sancu na trafenie.
+    Funguje pre lubovolny trh (1X2 aj Nad/Pod) - labels default na OUTCOME_LABEL (h/d/a).
     """
+    labels = labels or OUTCOME_LABEL
     best_k = max(per_outcome, key=lambda k: per_outcome[k]["model_prob"])
     info = per_outcome[best_k]
     if info["model_prob"] < min_confidence:
         return None
-    return {"key": best_k, "outcome": OUTCOME_LABEL[best_k], **info}
+    return {"key": best_k, "outcome": labels[best_k], **info}
 
 
 DOUBLE_CHANCE_LABEL = {"1X": "Domáci alebo remíza", "12": "Domáci alebo hostia", "X2": "Remíza alebo hostia"}
@@ -218,6 +221,69 @@ def analyze_match_with_model(home: str, away: str, own_model_probs: dict,
             stake=stake,
         ))
     return tips
+
+
+def analyze_market_generic(match_label: str, odds_list: list[dict], names: list[str],
+                            bank: float, keys: tuple, labels: dict,
+                            own_model_probs: dict | None = None) -> list[ValueTip]:
+    """
+    Rovnaka value-tip logika ako analyze_match/analyze_match_with_model, ale
+    zovseobecnena na lubovolny trh (napr. Nad/Pod 2.5 golu: keys=('over','under')).
+    """
+    if len(odds_list) < 3:
+        return []
+
+    market = consensus_probs(odds_list, keys=keys)
+    best = best_price(odds_list, names, keys=keys)
+
+    tips = []
+    for k in keys:
+        odds = best[k]["odds"]
+        implied_single = (1 / odds) * 100
+        model_prob = adjusted_prob(own_model_probs[k], market[k], odds) if own_model_probs else market[k]
+        edge = model_prob - implied_single
+        threshold = min_edge_for_odds(odds)
+        if edge < threshold:
+            continue
+        stake = recommend_stake(edge, odds, model_prob, bank)
+        if stake <= 0:
+            continue
+        tips.append(ValueTip(
+            match=match_label,
+            outcome=labels[k],
+            bookmaker=best[k]["bookmaker"],
+            odds=odds,
+            consensus_prob=round(model_prob, 1),
+            edge=round(edge, 1),
+            threshold=round(threshold, 1),
+            stake=stake,
+        ))
+    return tips
+
+
+def per_outcome_analysis_generic(own_model_probs: dict | None, odds_list: list[dict],
+                                  names: list[str], keys: tuple) -> dict:
+    """Ako per_outcome_analysis, ale pre lubovolny trh (napr. Nad/Pod 2.5 golu)."""
+    market = consensus_probs(odds_list, keys=keys)
+    best = best_price(odds_list, names, keys=keys)
+
+    per_outcome = {}
+    for k in keys:
+        odds = best[k]["odds"]
+        implied_single = (1 / odds) * 100
+        model_prob = adjusted_prob(own_model_probs[k], market[k], odds) if own_model_probs else market[k]
+        per_outcome[k] = {
+            "odds": odds,
+            "bookmaker": best[k]["bookmaker"],
+            "market_prob": round(market[k], 1),
+            "model_prob": round(model_prob, 1),
+            "edge": round(model_prob - implied_single, 1),
+            "threshold": round(min_edge_for_odds(odds), 1),
+        }
+    return per_outcome
+
+
+TOTALS_LABEL = {"over": "Nad 2.5 gólu", "under": "Pod 2.5 gólu"}
 
 
 def analyze_match(home: str, away: str, bookmaker_odds_list: list[dict],

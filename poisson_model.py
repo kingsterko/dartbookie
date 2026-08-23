@@ -49,10 +49,27 @@ def match_probabilities(home_exp: float, away_exp: float, max_goals: int = 8) ->
     return {"h": h / total * 100, "d": d / total * 100, "a": a / total * 100}
 
 
+def total_goals_probabilities(home_exp: float, away_exp: float, line: float = 2.5,
+                               max_goals: int = 8) -> dict:
+    """Poissonovo rozdelenie -> P(celkovy pocet golov nad/pod danou hranicou)."""
+    over = under = 0.0
+    for hg in range(max_goals + 1):
+        for ag in range(max_goals + 1):
+            p = poisson_pmf(hg, home_exp) * poisson_pmf(ag, away_exp)
+            if hg + ag > line:
+                over += p
+            else:
+                under += p
+    total = over + under
+    return {"over": over / total * 100, "under": under / total * 100}
+
+
 def predict_match(home_stats: dict, away_stats: dict) -> dict:
     """
     home_stats/away_stats: {"scored_home": x, "conceded_home": x, "scored_away": x, "conceded_away": x}
     Pouzije scored_home/conceded_home pre domaci tim, scored_away/conceded_away pre hosti.
+    Vrati aj 'over'/'under' (P nad/pod 2.5 golu) popri 1X2, aby sa dali oba trhy
+    pocitat z jedneho spolocneho odhadu ocakavanych golov.
     """
     home_exp, away_exp = expected_goals(
         home_scored_avg=home_stats["scored_home"],
@@ -61,6 +78,7 @@ def predict_match(home_stats: dict, away_stats: dict) -> dict:
         away_conceded_avg=away_stats["conceded_away"],
     )
     probs = match_probabilities(home_exp, away_exp)
+    probs.update(total_goals_probabilities(home_exp, away_exp))
     probs["home_exp_goals"] = round(home_exp, 2)
     probs["away_exp_goals"] = round(away_exp, 2)
     return probs

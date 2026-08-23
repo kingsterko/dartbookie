@@ -11,6 +11,7 @@ from odds_client import fetch_epl_odds
 from model import (
     analyze_match, analyze_match_with_model,
     per_outcome_analysis, confidence_pick, double_chance_pick,
+    analyze_market_generic, per_outcome_analysis_generic, TOTALS_LABEL,
 )
 from football_data_client import fetch_all_team_stats, get_team_stats, FootballDataError
 from poisson_model import predict_match
@@ -108,13 +109,12 @@ if model_error:
     st.warning(f"Vlastný model sa nepodarilo načítať, appka použije len porovnanie bookmakerov: {model_error}")
 
 all_tips = []
+totals_tips = []
 confidence_entries = []
+totals_confidence_entries = []
 model_warnings = []
 
 for m in matches:
-    if len(m["odds"]) < 3:
-        continue
-
     own_probs = None
     if use_own_model and football_key and all_team_stats:
         home_stats = get_team_stats(all_team_stats, m["home"])
@@ -127,37 +127,50 @@ for m in matches:
                 f"sezóny doma aj vonku (na začiatku sezóny bežné), použil sa fallback."
             )
 
-    # --- "Value" tipy (hladanie nespravne oceneneho kurzu) ---
-    if own_probs:
-        tips = analyze_match_with_model(m["home"], m["away"], own_probs, m["odds"], m["bookmakers"], bank)
-    else:
-        tips = analyze_match(m["home"], m["away"], m["odds"], m["bookmakers"], bank)
-    all_tips.extend(tips)
+    match_label = f"{m['home']} vs {m['away']}"
 
-    # --- "Ista" stavka (favorit) a dvojsanca (hladanie vysokej pravdepodobnosti) ---
-    per_outcome, market = per_outcome_analysis(own_probs, m["odds"], m["bookmakers"])
-    conf = confidence_pick(per_outcome, min_confidence=min_confidence)
-    dc = double_chance_pick(per_outcome, market)
-    if conf or dc:
-        confidence_entries.append({
-            "match": f"{m['home']} vs {m['away']}",
-            "confidence": conf,
-            "double_chance": dc,
-        })
+    # --- 1X2 trh: "Value" tipy + "ista" stavka + dvojsanca ---
+    if len(m["odds"]) >= 3:
+        if own_probs:
+            tips = analyze_match_with_model(m["home"], m["away"], own_probs, m["odds"], m["bookmakers"], bank)
+        else:
+            tips = analyze_match(m["home"], m["away"], m["odds"], m["bookmakers"], bank)
+        all_tips.extend(tips)
+
+        per_outcome, market = per_outcome_analysis(own_probs, m["odds"], m["bookmakers"])
+        conf = confidence_pick(per_outcome, min_confidence=min_confidence)
+        dc = double_chance_pick(per_outcome, market)
+        if conf or dc:
+            confidence_entries.append({"match": match_label, "confidence": conf, "double_chance": dc})
+
+    # --- Nad/Pod 2.5 golu: "Value" tipy + "ista" stavka ---
+    if len(m.get("totals_odds", [])) >= 3:
+        own_totals = {"over": own_probs["over"], "under": own_probs["under"]} if own_probs else None
+        t_tips = analyze_market_generic(
+            f"{match_label} (Nad/Pod)", m["totals_odds"], m["totals_bookmakers"], bank,
+            keys=("over", "under"), labels=TOTALS_LABEL, own_model_probs=own_totals,
+        )
+        totals_tips.extend(t_tips)
+
+        t_per_outcome = per_outcome_analysis_generic(own_totals, m["totals_odds"], m["totals_bookmakers"], keys=("over", "under"))
+        t_conf = confidence_pick(t_per_outcome, min_confidence=min_confidence, labels=TOTALS_LABEL)
+        if t_conf:
+            totals_confidence_entries.append({"match": match_label, "confidence": t_conf})
 
 if model_warnings:
     with st.expander(f"⚠️ {len(model_warnings)} zápas(y) bez vlastného modelu (fallback na cross-bookmaker)"):
         for w in model_warnings:
             st.caption(w)
 
-# ---------- Sekcia 1: Value tipy ----------
+# ---------- Sekcia 1: Value tipy (1X2 + Nad/Pod spolu) ----------
 st.subheader("💡 Value tipy")
 st.caption("Hľadá kurzy, ktoré platia viac, než hovorí odhadovaná pravdepodobnosť — menej časté výhry, ale s edge.")
-if not all_tips:
+combined_value_tips = all_tips + totals_tips
+if not combined_value_tips:
     st.write("Momentálne žiadny zápas neprešiel prahom pre value tip. To je v poriadku — "
              "znamená to, že trh je efektívne ocenený a appka správne nič neodporúča.")
 else:
-    for t in sorted(all_tips, key=lambda x: -x.edge):
+    for t in sorted(combined_value_tips, key=lambda x: -x.edge):
         with st.container(border=True):
             col1, col2 = st.columns([3, 1])
             with col1:
@@ -169,10 +182,10 @@ else:
 
 st.divider()
 
-# ---------- Sekcia 2: Isté tipy (favorit + dvojsanca) ----------
+# ---------- Sekcia 2: Isté tipy (favorit + dvojsanca + Nad/Pod) ----------
 st.subheader("🎯 Isté tipy (vysoká pravdepodobnosť)")
 st.caption("Hľadá výsledky s najvyššou šancou na trafenie, aj keď kurz (a teda zisk) je menší.")
-if not confidence_entries:
+if not confidence_entries and not totals_confidence_entries:
     st.write("Žiadny zápas zatiaľ nemá dostatočne istého favorita podľa nastaveného prahu vľavo.")
 else:
     for entry in confidence_entries:
@@ -199,6 +212,14 @@ else:
                 else:
                     st.write("Dvojšancu sa nepodarilo odhadnúť.")
 
+    if totals_confidence_entries:
+        st.markdown("**⚽ Nad/Pod 2.5 gólu**")
+        for entry in totals_confidence_entries:
+            c = entry["confidence"]
+            with st.container(border=True):
+                st.write(f"**{entry['match']}**: {c['outcome']} @ {c['odds']:.2f} ({c['bookmaker']})")
+                st.caption(f"Šanca podľa modelu: {c['model_prob']:.0f}% · edge {c['edge']:+.1f}%")
+
 st.divider()
 st.subheader("📋 Všetky zápasy a kurzy")
 for m in matches:
@@ -210,10 +231,16 @@ for m in matches:
                 probs = predict_match(home_stats, away_stats)
                 st.caption(
                     f"xG model: {probs['home_exp_goals']} — {probs['away_exp_goals']} "
-                    f"· P(1)={probs['h']:.0f}% P(X)={probs['d']:.0f}% P(2)={probs['a']:.0f}%"
+                    f"· P(1)={probs['h']:.0f}% P(X)={probs['d']:.0f}% P(2)={probs['a']:.0f}% "
+                    f"· P(Nad 2.5)={probs['over']:.0f}% P(Pod 2.5)={probs['under']:.0f}%"
                 )
-        if not m["odds"]:
+        if m["odds"]:
+            st.caption("1X2:")
+            for bm_name, odds in zip(m["bookmakers"], m["odds"]):
+                st.write(f"**{bm_name}**: 1 = {odds['h']:.2f} · X = {odds['d']:.2f} · 2 = {odds['a']:.2f}")
+        if m.get("totals_odds"):
+            st.caption("Nad/Pod 2.5 gólu:")
+            for bm_name, odds in zip(m["totals_bookmakers"], m["totals_odds"]):
+                st.write(f"**{bm_name}**: Nad = {odds['over']:.2f} · Pod = {odds['under']:.2f}")
+        if not m["odds"] and not m.get("totals_odds"):
             st.write("Žiadne kurzy k dispozícii.")
-            continue
-        for bm_name, odds in zip(m["bookmakers"], m["odds"]):
-            st.write(f"**{bm_name}**: 1 = {odds['h']:.2f} · X = {odds['d']:.2f} · 2 = {odds['a']:.2f}")
