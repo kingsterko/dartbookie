@@ -125,3 +125,21 @@ def get_team_stats(all_stats: dict, team_name: str, min_played: int = MIN_PLAYED
     if stats.get("played_home", 0) < min_played or stats.get("played_away", 0) < min_played:
         return None
     return stats
+
+
+def get_team_stats_blended(current_stats: dict, previous_stats: dict, team_name: str,
+                            min_played: int = MIN_PLAYED_GAMES) -> tuple[dict | None, str]:
+    """
+    Najprv skusi aktualnu sezonu (ak ma tim dost odohranych zapasov). Ak nie,
+    skusi minulu sezonu (kompletna, takze ma vzdy dost dat) - relevantne najma
+    na zaciatku novej sezony. Novo postupene timy sa v minulej PL sezone
+    nenajdu (spravne - nefabrikujeme data odnikial), vtedy vracia (None, 'none').
+    Vrati (stats, zdroj) kde zdroj je 'current' / 'previous' / 'none'.
+    """
+    current = get_team_stats(current_stats, team_name, min_played=min_played)
+    if current:
+        return current, "current"
+    previous = get_team_stats(previous_stats, team_name, min_played=min_played)
+    if previous:
+        return previous, "previous"
+    return None, "none"

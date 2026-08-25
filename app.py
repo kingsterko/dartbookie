@@ -5,7 +5,7 @@ Nasadenie: Streamlit Community Cloud (viz README.md)
 """
 
 import streamlit as st
-from datetime import datetime
+from datetime import datetime, date
 
 from odds_client import fetch_epl_odds
 from model import (
@@ -14,7 +14,7 @@ from model import (
     analyze_market_generic, per_outcome_analysis_generic, TOTALS_LABEL,
     OUTCOME_LABEL as OUTCOME_LABEL_DISPLAY,
 )
-from football_data_client import fetch_all_team_stats, get_team_stats, FootballDataError
+from football_data_client import fetch_all_team_stats, get_team_stats_blended, FootballDataError
 from poisson_model import predict_match
 import db
 
@@ -62,9 +62,9 @@ with st.sidebar:
         st.caption(
             "Fáza 2: vlastný Poissonov model z priemerných golov tímov (football-data.org), "
             "porovnaný s trhom. Pri vyšších kurzoch sa odhad modelu automaticky "
-            "'stiahne' bližšie k trhovej cene (menšia dôvera). Model sa použije len pre "
-            "tímy s aspoň 3 odohranými zápasmi doma aj vonku túto sezónu — na začiatku "
-            "sezóny to znamená, že appka väčšinou beží na Fáze 1, kým sa nabehajú dáta."
+            "'stiahne' bližšie k trhovej cene (menšia dôvera). Model použije aktuálnu sezónu "
+            "od 3 odohraných zápasov (doma aj vonku); dovtedy siahne po minulej sezóne, ak "
+            "tím vtedy hral v PL. Novo postúpené tímy bez dát z oboch sezón idú na fallback."
         )
     else:
         st.caption(
@@ -78,8 +78,13 @@ if not api_key:
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
-def cached_all_team_stats(_football_key: str):
-    return fetch_all_team_stats(_football_key)
+def cached_all_team_stats(_football_key: str, season: int | None = None):
+    return fetch_all_team_stats(_football_key, season)
+
+
+today = date.today()
+current_season_start = today.year if today.month >= 7 else today.year - 1
+previous_season_start = current_season_start - 1
 
 
 if st.button("🔄 Načítať najbližšie zápasy a kurzy", type="primary"):
@@ -106,13 +111,15 @@ if not matches:
 
 st.caption(f"Nájdených {len(matches)} zápasov · aktualizované {datetime.now().strftime('%H:%M')}")
 
-# ---------- Jedno volanie ziska statistiky VSETKYCH timov naraz ----------
+# ---------- Jedno volanie ziska statistiky VSETKYCH timov naraz (aktualna + minula sezona) ----------
 all_team_stats = {}
+previous_team_stats = {}
 model_error = None
 if use_own_model and football_key:
     with st.spinner("Sťahujem tabuľku PL (domáce/vonkajšie štatistiky)..."):
         try:
             all_team_stats = cached_all_team_stats(football_key)
+            previous_team_stats = cached_all_team_stats(football_key, previous_season_start)
         except FootballDataError as e:
             model_error = str(e)
 
@@ -124,19 +131,26 @@ totals_tips = []
 confidence_entries = []
 totals_confidence_entries = []
 model_warnings = []
+previous_season_notes = []
 diagnostics = []  # kazdy vysledok/trh, aj ked neprešiel prahom - na overenie, ci je "ziadny value tip" spravne
 
 for m in matches:
     own_probs = None
-    if use_own_model and football_key and all_team_stats:
-        home_stats = get_team_stats(all_team_stats, m["home"])
-        away_stats = get_team_stats(all_team_stats, m["away"])
+    if use_own_model and football_key and (all_team_stats or previous_team_stats):
+        home_stats, home_source = get_team_stats_blended(all_team_stats, previous_team_stats, m["home"])
+        away_stats, away_source = get_team_stats_blended(all_team_stats, previous_team_stats, m["away"])
         if home_stats and away_stats:
             own_probs = predict_match(home_stats, away_stats)
+            used_previous = [name for name, src in [(m["home"], home_source), (m["away"], away_source)] if src == "previous"]
+            if used_previous:
+                previous_season_notes.append(
+                    f"{m['home']} vs {m['away']}: {', '.join(used_previous)} — použitá minulá sezóna "
+                    f"({previous_season_start}/{str(previous_season_start+1)[2:]}), aktuálna má zatiaľ málo dát."
+                )
         else:
             model_warnings.append(
-                f"{m['home']} vs {m['away']}: tím nemá zatiaľ aspoň 3 odohrané zápasy tejto "
-                f"sezóny doma aj vonku (na začiatku sezóny bežné), použil sa fallback."
+                f"{m['home']} vs {m['away']}: tím nemá dosť dát ani z tejto, ani z minulej sezóny "
+                f"(napr. novo postúpený tím), použil sa fallback."
             )
 
     match_label = f"{m['home']} vs {m['away']}"
@@ -191,6 +205,11 @@ if model_warnings:
     with st.expander(f"⚠️ {len(model_warnings)} zápas(y) bez vlastného modelu (fallback na cross-bookmaker)"):
         for w in model_warnings:
             st.caption(w)
+
+if previous_season_notes:
+    with st.expander(f"ℹ️ {len(previous_season_notes)} zápas(y) použili štatistiky z minulej sezóny"):
+        for note in previous_season_notes:
+            st.caption(note)
 
 # ---------- Sekcia 1: Value tipy (1X2 + Nad/Pod spolu) ----------
 st.subheader("💡 Value tipy")
@@ -287,9 +306,9 @@ st.divider()
 st.subheader("📋 Všetky zápasy a kurzy")
 for m in matches:
     with st.expander(f"{m['home']} vs {m['away']} — {m['commence_time'][:16].replace('T', ' ')}"):
-        if use_own_model and all_team_stats:
-            home_stats = get_team_stats(all_team_stats, m["home"])
-            away_stats = get_team_stats(all_team_stats, m["away"])
+        if use_own_model and (all_team_stats or previous_team_stats):
+            home_stats, _ = get_team_stats_blended(all_team_stats, previous_team_stats, m["home"])
+            away_stats, _ = get_team_stats_blended(all_team_stats, previous_team_stats, m["away"])
             if home_stats and away_stats:
                 probs = predict_match(home_stats, away_stats)
                 st.caption(
