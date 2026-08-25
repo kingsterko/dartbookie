@@ -5,15 +5,24 @@ ktory da len stare sezony).
 
 Kluc: zaregistruj sa na football-data.org -> "Get started" -> token prijde emailom.
 
-Vyhoda oproti API-Football: standings endpoint vrati TABULKU VSETKYCH TIMOV
-naraz, rozdelenu na domace/vonkajsie zapasy (typ HOME/AWAY) - takze staci
-JEDEN request na cely dashboard, nie jeden na kazdy tim.
+PRISTUP: namiesto priemeru golov za celu sezonu (kde ma zapas z 1. kola rovnaku
+vahu ako vcerajsi) stahujeme JEDNOTLIVE zapasy (aktualnu + minulu sezonu naraz)
+a pocitame VAZENY priemer s dorazom na najnovsie zapasy (exponencialny uhyb).
+To ma dve vyhody:
+1. Model reaguje na aktualnu formu, nie len na "priemer za rok".
+2. Prechod medzi sezonami je plynuly - na zaciatku novej sezony automaticky
+   siahne hlbsie do minulej, postupne ako pribudaju nove zapasy ich prirodzene
+   nahradi, bez umeleho prepinania "tato sezona vs minula sezona".
 """
 
 import requests
 
 BASE_URL = "https://api.football-data.org/v4"
 PREMIER_LEAGUE_CODE = "PL"
+
+MAX_MATCHES_PER_VENUE = 8   # najviac tolkoto poslednych domacich/vonkajsich zapasov sa pouzije
+RECENCY_DECAY = 0.90        # vaha n-teho najnovsieho zapasu = DECAY^n (0=najnovsi -> vaha 1.0)
+MIN_MATCHES_PER_VENUE = 3   # pod tento pocet zapasov (doma/vonku) je vazeny priemer nespolahlivy
 
 
 class FootballDataError(Exception):
@@ -43,103 +52,90 @@ def _match_team(target_name: str, available_names: list[str]) -> str | None:
     return None
 
 
-MIN_PLAYED_GAMES = 3  # pod tento pocet odohranych zapasov (doma/vonku) su priemery golov nespolahlive
-
-
-def fetch_all_team_stats(api_key: str, season: int | None = None) -> dict:
-    """
-    Jednym requestom stiahne domace/vonkajsie priemery golov VSETKYCH timov v PL.
-    Vrati {team_name: {"scored_home":.., "conceded_home":.., "scored_away":.., "conceded_away":..,
-                        "played_home":.., "played_away":..}}
-    """
-    params = {}
-    if season:
-        params["season"] = season
-
-    resp = requests.get(
-        f"{BASE_URL}/competitions/{PREMIER_LEAGUE_CODE}/standings",
-        headers={"X-Auth-Token": api_key},
-        params=params,
-        timeout=15,
-    )
-
+def _check_response(resp: requests.Response, context: str):
     if resp.status_code == 401 or resp.status_code == 403:
-        raise FootballDataError(f"Neplatný kľúč (status {resp.status_code}). Odpoveď: {resp.text[:200]}")
+        raise FootballDataError(f"{context}: neplatný kľúč (status {resp.status_code}). Odpoveď: {resp.text[:200]}")
     if resp.status_code == 429:
-        raise FootballDataError("Prekročený limit 10 requestov/minútu, skús o chvíľu znova.")
+        raise FootballDataError(f"{context}: prekročený limit 10 requestov/minútu, skús o chvíľu znova.")
     if resp.status_code != 200:
-        raise FootballDataError(f"Neočakávaná odpoveď (status {resp.status_code}): {resp.text[:200]}")
-
-    data = resp.json()
-    standings = data.get("standings", [])
-
-    home_table = next((s["table"] for s in standings if s.get("type") == "HOME"), None)
-    away_table = next((s["table"] for s in standings if s.get("type") == "AWAY"), None)
-    total_table = next((s["table"] for s in standings if s.get("type") == "TOTAL"), None)
-
-    stats = {}
-
-    if home_table and away_table:
-        for row in home_table:
-            name = row["team"]["name"]
-            played = row["playedGames"]
-            safe_played = max(played, 1)
-            stats.setdefault(name, {})["scored_home"] = row["goalsFor"] / safe_played
-            stats.setdefault(name, {})["conceded_home"] = row["goalsAgainst"] / safe_played
-            stats.setdefault(name, {})["played_home"] = played
-        for row in away_table:
-            name = row["team"]["name"]
-            played = row["playedGames"]
-            safe_played = max(played, 1)
-            stats.setdefault(name, {})["scored_away"] = row["goalsFor"] / safe_played
-            stats.setdefault(name, {})["conceded_away"] = row["goalsAgainst"] / safe_played
-            stats.setdefault(name, {})["played_away"] = played
-    elif total_table:
-        # Fallback: ak API nedava HOME/AWAY rozdelenie, pouzijeme celkovy priemer
-        # pre obe (menej presne, ale funkcne).
-        for row in total_table:
-            name = row["team"]["name"]
-            played = row["playedGames"]
-            safe_played = max(played, 1)
-            avg_for = row["goalsFor"] / safe_played
-            avg_against = row["goalsAgainst"] / safe_played
-            stats[name] = {
-                "scored_home": avg_for, "conceded_home": avg_against,
-                "scored_away": avg_for, "conceded_away": avg_against,
-                "played_home": played, "played_away": played,
-            }
-
-    return stats
+        raise FootballDataError(f"{context}: neočakávaná odpoveď (status {resp.status_code}): {resp.text[:200]}")
 
 
-def get_team_stats(all_stats: dict, team_name: str, min_played: int = MIN_PLAYED_GAMES) -> dict | None:
+def fetch_season_matches(api_key: str, season: int) -> list[dict]:
     """
-    Najde statistiky konkretneho tima (aj pri drobnej odlisnosti v nazve).
-    Vrati None, ak ma tim menej nez min_played odohranych zapasov (doma alebo vonku) -
-    pri takom malom vzorku by priemer golov bol nespolahlivy, radsej pouzit fallback.
+    Jednym requestom stiahne VSETKY odohrane zapasy danej sezony PL.
+    Vrati [{"home_team":.., "away_team":.., "home_goals":.., "away_goals":.., "date":..}, ...]
     """
-    match = _match_team(team_name, list(all_stats.keys()))
+    resp = requests.get(
+        f"{BASE_URL}/competitions/{PREMIER_LEAGUE_CODE}/matches",
+        headers={"X-Auth-Token": api_key},
+        params={"season": season, "status": "FINISHED"},
+        timeout=20,
+    )
+    _check_response(resp, f"Zápasy sezóny {season}")
+
+    out = []
+    for m in resp.json().get("matches", []):
+        ft = m.get("score", {}).get("fullTime", {})
+        if ft.get("home") is None or ft.get("away") is None:
+            continue
+        out.append({
+            "home_team": m["homeTeam"]["name"],
+            "away_team": m["awayTeam"]["name"],
+            "home_goals": ft["home"],
+            "away_goals": ft["away"],
+            "date": m.get("utcDate", ""),
+        })
+    return out
+
+
+def build_match_index(matches: list[dict]) -> dict:
+    """
+    Zoradi zapasy od najnovsieho a rozdeli ich per tim/domace-vonkajsie.
+    Vrati {team_name: {"home": [{"scored":.., "conceded":.., "date":..}, ...],  # najnovsi prvy
+                        "away": [...]}}
+    Vstup moze obsahovat zapasy z viacerych sezon naraz (aktualna+minula) -
+    zoradenim podla datumu sa prirodzene poskladaju od najnovsich.
+    """
+    idx = {}
+    for m in sorted(matches, key=lambda m: m["date"], reverse=True):
+        idx.setdefault(m["home_team"], {"home": [], "away": []})["home"].append(
+            {"scored": m["home_goals"], "conceded": m["away_goals"], "date": m["date"]}
+        )
+        idx.setdefault(m["away_team"], {"home": [], "away": []})["away"].append(
+            {"scored": m["away_goals"], "conceded": m["home_goals"], "date": m["date"]}
+        )
+    return idx
+
+
+def _weighted_avg(matches: list[dict], key: str, decay: float) -> float:
+    weights = [decay ** i for i in range(len(matches))]
+    total_w = sum(weights)
+    return sum(w * m[key] for w, m in zip(weights, matches)) / total_w
+
+
+def weighted_stats_for_team(match_index: dict, team_name: str,
+                             max_matches: int = MAX_MATCHES_PER_VENUE,
+                             decay: float = RECENCY_DECAY,
+                             min_matches: int = MIN_MATCHES_PER_VENUE) -> dict | None:
+    """
+    Vypocita vazeny priemer golov tima (posledne zapasy vazia viac).
+    Vrati None, ak tim nema dost zapasov (doma aj vonku) - nedostatocny vzorok.
+    """
+    match = _match_team(team_name, list(match_index.keys()))
     if not match:
         return None
-    stats = all_stats[match]
-    if stats.get("played_home", 0) < min_played or stats.get("played_away", 0) < min_played:
+
+    home = match_index[match]["home"][:max_matches]
+    away = match_index[match]["away"][:max_matches]
+    if len(home) < min_matches or len(away) < min_matches:
         return None
-    return stats
 
-
-def get_team_stats_blended(current_stats: dict, previous_stats: dict, team_name: str,
-                            min_played: int = MIN_PLAYED_GAMES) -> tuple[dict | None, str]:
-    """
-    Najprv skusi aktualnu sezonu (ak ma tim dost odohranych zapasov). Ak nie,
-    skusi minulu sezonu (kompletna, takze ma vzdy dost dat) - relevantne najma
-    na zaciatku novej sezony. Novo postupene timy sa v minulej PL sezone
-    nenajdu (spravne - nefabrikujeme data odnikial), vtedy vracia (None, 'none').
-    Vrati (stats, zdroj) kde zdroj je 'current' / 'previous' / 'none'.
-    """
-    current = get_team_stats(current_stats, team_name, min_played=min_played)
-    if current:
-        return current, "current"
-    previous = get_team_stats(previous_stats, team_name, min_played=min_played)
-    if previous:
-        return previous, "previous"
-    return None, "none"
+    return {
+        "scored_home": _weighted_avg(home, "scored", decay),
+        "conceded_home": _weighted_avg(home, "conceded", decay),
+        "scored_away": _weighted_avg(away, "scored", decay),
+        "conceded_away": _weighted_avg(away, "conceded", decay),
+        "sample_home": len(home),
+        "sample_away": len(away),
+    }
